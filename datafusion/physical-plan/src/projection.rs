@@ -1138,11 +1138,24 @@ pub fn all_columns(exprs: &[ProjectionExpr]) -> bool {
 /// Used to relax the narrowing guard only for projections that carry such an
 /// expression, instead of relaxing it for every projection.
 pub(crate) fn projection_requires_leaf(projection: &ProjectionExec) -> bool {
+    use datafusion_physical_expr::expressions::LambdaExpr;
     projection.expr().iter().any(|proj_expr| {
-        proj_expr
-            .expr
-            .exists(|n| Ok(matches!(n.placement(), ExpressionPlacement::EvaluateInLeaf)))
-            .unwrap_or(false)
+        let mut found = false;
+        // Only a leaf that is NOT inside a lambda body can be carried down by a
+        // swap. A leaf captured by a lambda needs the split's parameter rebase
+        // (`rebase_lambda_variable`), so stop at `LambdaExpr` and leave those to
+        // `split_projections`.
+        let _ = proj_expr.expr.apply(|n| {
+            if n.downcast_ref::<LambdaExpr>().is_some() {
+                return Ok(TreeNodeRecursion::Jump);
+            }
+            if matches!(n.placement(), ExpressionPlacement::EvaluateInLeaf) {
+                found = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        found
     })
 }
 

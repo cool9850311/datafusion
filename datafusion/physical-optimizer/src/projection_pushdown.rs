@@ -76,8 +76,10 @@ impl PhysicalOptimizerRule for ProjectionPushdown {
         // narrows and holds a computed one. `RepartitionExec` declines both, it
         // is not removable because it renames, and nothing else moved.
         let plan = plan.transform_down(remove_unnecessary_projections).data()?;
-        // POC: split disabled — swap (remove_unnecessary_projections) is the only path.
-        let _ = split_projections;
+        // POC: swap carries the EvaluateInLeaf descent (incl. through a limit, the
+        // #27494 fix); the split still runs to handle what swap deliberately leaves
+        // — a leaf captured inside a lambda body, which needs its parameter rebase.
+        let plan = split_projections(plan, false)?;
         // POC (unhappy path): a mandatory-leaf expression that did not reach the
         // scan is a planning failure, not a silent runtime error.
         verify_leaf_placement(&plan)?;

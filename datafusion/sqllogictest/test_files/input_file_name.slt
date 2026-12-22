@@ -61,7 +61,7 @@ physical_plan
 03)----DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/input_file_name/csv/first.csv], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/input_file_name/csv/second.csv]]}, projection=[input_file_name() as __datafusion_extracted_1, column1], file_type=csv, has_header=true
 
 
-query error Execution error: input_file_name\(\) is source dependent and cannot be evaluated directly
+query error must be evaluated at the data source but could not be pushed down
 SELECT input_file_name() FROM (VALUES (1)) v(x);
 
 # CSV has its own scan implementation, so the leaf split has to reach it too.
