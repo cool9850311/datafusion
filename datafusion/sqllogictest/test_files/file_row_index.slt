@@ -587,16 +587,31 @@ SELECT s['v'] AS v FROM (SELECT * FROM offset_sorted_files ORDER BY c LIMIT 3)
 40
 60
 
-# The outer projection reads the merge's sort column too, so the scan passes
-# `c` through once.
+# With the logical pushdown off, the physical swaps carry the leaf on their own:
+# it descends through the `GlobalLimitExec` and the `SortPreservingMergeExec`
+# into the scan, and the merge's ordering is rewritten to the scan's schema. The
+# outer `ORDER BY c` keeps a merge in the chain; without it the plan uses a plain
+# `SortExec`, which this prototype does not push a leaf through.
+query II
+SELECT file_row_index() AS r, c FROM (SELECT * FROM offset_sorted_files ORDER BY c OFFSET 1 LIMIT 3) ORDER BY c
+----
+0 20
+1 30
+1 40
+
 query TT
-EXPLAIN SELECT file_row_index() AS r, c FROM (SELECT * FROM offset_sorted_files ORDER BY c OFFSET 1 LIMIT 3)
+EXPLAIN SELECT file_row_index() AS r, c FROM (SELECT * FROM offset_sorted_files ORDER BY c OFFSET 1 LIMIT 3) ORDER BY c
 ----
 logical_plan
-01)Projection: file_row_index() AS r, offset_sorted_files.c
-02)--Limit: skip=1, fetch=3
-03)----Sort: offset_sorted_files.c ASC NULLS LAST, fetch=4
-04)------TableScan: offset_sorted_files projection=[c]
+01)Sort: offset_sorted_files.c ASC NULLS LAST
+02)--Projection: file_row_index() AS r, offset_sorted_files.c
+03)----Limit: skip=1, fetch=3
+04)------Sort: offset_sorted_files.c ASC NULLS LAST, fetch=4
+05)--------TableScan: offset_sorted_files projection=[c]
+physical_plan
+01)GlobalLimitExec: skip=1, fetch=3
+02)--SortPreservingMergeExec: [c@1 ASC NULLS LAST], fetch=4
+03)----DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/a.parquet], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/b.parquet]]}, projection=[CAST(__datafusion_file_row_index@2 AS Int64;N) as r, c], limit=4, output_ordering=[c@1 ASC NULLS LAST], file_type=parquet
 
 statement ok
 RESET datafusion.optimizer.enable_leaf_expression_pushdown;
