@@ -76,10 +76,9 @@ impl PhysicalOptimizerRule for ProjectionPushdown {
         // narrows and holds a computed one. `RepartitionExec` declines both, it
         // is not removable because it renames, and nothing else moved.
         let plan = plan.transform_down(remove_unnecessary_projections).data()?;
-        // Before `OutputRequirementExec` is removed, it declares the ordering of the
-        // query. After, an operator that needs a global ordering, such as a sort or a
-        // merge, declares it, because the round robin repartition loses it.
-        split_projections(plan, false)
+        // POC: split disabled — swap (remove_unnecessary_projections) is the only path.
+        let _ = split_projections;
+        Ok(plan)
     }
 
     fn name(&self) -> &str {
@@ -812,7 +811,7 @@ fn keeps_equivalences(
 }
 
 fn holds_leaf(expr: &Arc<dyn PhysicalExpr>) -> Result<bool> {
-    expr.exists(|node| Ok(node.placement() == ExpressionPlacement::MoveTowardsLeafNodes))
+    expr.exists(|node| Ok(matches!(node.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf)))
 }
 
 /// Returns true if `new_plan` satisfies every output ordering of `old_plan`.
@@ -843,7 +842,7 @@ fn collect_leaf_exprs(exprs: &[ProjectionExpr]) -> Result<Vec<Arc<dyn PhysicalEx
     let mut leaves: Vec<Arc<dyn PhysicalExpr>> = vec![];
     for proj_expr in exprs {
         proj_expr.expr.apply(|node| {
-            if node.placement() == ExpressionPlacement::MoveTowardsLeafNodes {
+            if matches!(node.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf) {
                 if !leaves.iter().any(|leaf| leaf == node) {
                     leaves.push(Arc::clone(node));
                 }

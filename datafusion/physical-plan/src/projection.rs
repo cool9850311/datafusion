@@ -1133,6 +1133,19 @@ pub fn all_columns(exprs: &[ProjectionExpr]) -> bool {
     exprs.iter().all(|proj_expr| proj_expr.expr.is::<Column>())
 }
 
+/// POC: returns `true` if any projection expression contains a subexpression
+/// that must be evaluated at the leaf (`ExpressionPlacement::EvaluateInLeaf`).
+/// Used to relax the narrowing guard only for projections that carry such an
+/// expression, instead of relaxing it for every projection.
+pub(crate) fn projection_requires_leaf(projection: &ProjectionExec) -> bool {
+    projection.expr().iter().any(|proj_expr| {
+        proj_expr
+            .expr
+            .exists(|n| Ok(matches!(n.placement(), ExpressionPlacement::EvaluateInLeaf)))
+            .unwrap_or(false)
+    })
+}
+
 /// Updates the given lexicographic ordering according to given projected
 /// expressions using the [`update_expr`] function.
 pub fn update_ordering(

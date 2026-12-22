@@ -776,7 +776,7 @@ impl CSEController for ExprCSEController<'_> {
         // causing optimizer instability — ExtractLeafExpressions will undo
         // the dedup, creating an infinite loop that runs until the iteration
         // limit is hit. Skip them.
-        if node.placement() == ExpressionPlacement::MoveTowardsLeafNodes {
+        if matches!(node.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf) {
             return true;
         }
 

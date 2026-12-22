@@ -1509,7 +1509,7 @@ fn rewrite_projection(
         })
         .partition(|(_, value)| {
             value.is_volatile()
-                || value.placement() == ExpressionPlacement::MoveTowardsLeafNodes
+                || matches!(value.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf)
         });
 
     let mut push_predicates = vec![];

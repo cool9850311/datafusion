@@ -11,6 +11,7 @@ pub enum FFI_ExpressionPlacement {
     Literal,
     Column,
     MoveTowardsLeafNodes,
+    EvaluateInLeaf,
     KeepInPlace,
 }
 
@@ -20,6 +21,7 @@ impl From<ExpressionPlacement> for FFI_ExpressionPlacement {
             ExpressionPlacement::Literal => Self::Literal,
             ExpressionPlacement::Column => Self::Column,
             ExpressionPlacement::MoveTowardsLeafNodes => Self::MoveTowardsLeafNodes,
+            ExpressionPlacement::EvaluateInLeaf => Self::EvaluateInLeaf,
             ExpressionPlacement::KeepInPlace => Self::KeepInPlace,
         }
     }
@@ -31,6 +33,7 @@ impl From<FFI_ExpressionPlacement> for ExpressionPlacement {
             FFI_ExpressionPlacement::Literal => Self::Literal,
             FFI_ExpressionPlacement::Column => Self::Column,
             FFI_ExpressionPlacement::MoveTowardsLeafNodes => Self::MoveTowardsLeafNodes,
+            FFI_ExpressionPlacement::EvaluateInLeaf => Self::EvaluateInLeaf,
             FFI_ExpressionPlacement::KeepInPlace => Self::KeepInPlace,
         }
     }

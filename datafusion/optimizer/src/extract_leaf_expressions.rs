@@ -86,7 +86,7 @@ const EXTRACTED_EXPR_PREFIX: &str = "__datafusion_extracted";
 /// extraction pipeline requires.
 fn has_extractable_expr(exprs: &[Expr]) -> bool {
     exprs.iter().any(|expr| {
-        expr.exists(|e| Ok(e.placement() == ExpressionPlacement::MoveTowardsLeafNodes))
+        expr.exists(|e| Ok(matches!(e.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf)))
             .unwrap_or(false)
     })
 }
@@ -411,7 +411,8 @@ fn routing_extract(
         }
 
         match e.placement() {
-            ExpressionPlacement::MoveTowardsLeafNodes => {
+            ExpressionPlacement::MoveTowardsLeafNodes
+            | ExpressionPlacement::EvaluateInLeaf => {
                 if let Some(idx) = find_owning_input(&e, input_column_sets) {
                     let col_ref = extractors[idx].add_extracted(e)?;
                     Ok(Transformed::yes(col_ref))

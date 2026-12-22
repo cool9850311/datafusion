@@ -10,7 +10,9 @@ use crate::common::spawn_buffered;
 use crate::execution_plan::LimitBehavior;
 use crate::limit::LimitStream;
 use crate::metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet};
-use crate::projection::{ProjectionExec, make_with_child, update_ordering};
+use crate::projection::{
+    ProjectionExec, make_with_child, projection_requires_leaf, update_ordering,
+};
 use crate::sorts::streaming_merge::StreamingMergeBuilder;
 use crate::statistics::{ChildStats, StatisticsArgs};
 use crate::{
@@ -430,7 +432,9 @@ impl ExecutionPlan for SortPreservingMergeExec {
         projection: &ProjectionExec,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         // If the projection does not narrow the schema, we should not try to push it down.
-        if projection.expr().len() >= projection.input().schema().fields().len() {
+        if projection.expr().len() >= projection.input().schema().fields().len()
+            && !projection_requires_leaf(projection)
+        {
             return Ok(None);
         }
 
