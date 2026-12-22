@@ -86,8 +86,14 @@ const EXTRACTED_EXPR_PREFIX: &str = "__datafusion_extracted";
 /// extraction pipeline requires.
 fn has_extractable_expr(exprs: &[Expr]) -> bool {
     exprs.iter().any(|expr| {
-        expr.exists(|e| Ok(matches!(e.placement(), ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf)))
-            .unwrap_or(false)
+        expr.exists(|e| {
+            Ok(matches!(
+                e.placement(),
+                ExpressionPlacement::MoveTowardsLeafNodes
+                    | ExpressionPlacement::EvaluateInLeaf
+            ))
+        })
+        .unwrap_or(false)
     })
 }
 

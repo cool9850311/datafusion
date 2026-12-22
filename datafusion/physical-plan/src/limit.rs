@@ -21,10 +21,10 @@ use crate::{
     ReplaceChildrenOptions, validate_child_count,
 };
 
+use crate::projection::{ProjectionExec, make_with_child, projection_requires_leaf};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use datafusion_common::tree_node::TreeNodeRecursion;
-use crate::projection::{ProjectionExec, make_with_child, projection_requires_leaf};
 #[cfg(feature = "proto")]
 use datafusion_common::utils::{usize_from_wire, usize_to_wire};
 use datafusion_common::{Result, assert_eq_or_internal_err};
