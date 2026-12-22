@@ -104,7 +104,7 @@ RESET datafusion.execution.parquet.pushdown_filters;
 # Without the rewrite in ParquetSource, `file_row_index()` errors because it
 # depends on file-source context
 
-query error file_row_index\(\) is source dependent and cannot be evaluated directly
+query error must be evaluated at the data source but could not be pushed down
 SELECT file_row_index()
 
 # Testing pushdown over a source that doesn't support `file_row_index()`.
@@ -214,8 +214,12 @@ true 40
 true 50
 
 # A bare `input_file_name()` beside a computed column: the same trigger as the
-# `file_row_index()` case above. Asserted through the plan rather than the
-# values, because the value is an absolute path.
+# `file_row_index()` case above. The guard: only the leaf descends into the
+# scan; `column1 + 1` stays in a projection above the `RepartitionExec` and so
+# keeps running in all four partitions. Moving the whole projection down would
+# compute it once in the single-partition scan and the repartition would
+# parallelise nothing. Asserted through the plan rather than the values, because
+# the value is an absolute path.
 query TT
 EXPLAIN SELECT input_file_name(), column1 + 1 FROM parquet_table
 ----
@@ -241,7 +245,9 @@ FROM parquet_table ORDER BY column1
 4 5 50
 
 # The single column is what the values above cannot show: both outputs would
-# also agree if the marker were read twice.
+# also agree if the marker were read twice. Same guard as above: the computed
+# sibling stays in the projection over the `RepartitionExec`, only the shared
+# leaf column descends into the scan.
 query TT
 EXPLAIN SELECT file_row_index(), file_row_index() + 1, column1 FROM parquet_table
 ----
@@ -313,6 +319,305 @@ SELECT file_row_index() + 1, column1 FROM parquet_table ORDER BY column1
 # `target_partitions = 1` also removes the repartition, but is not covered here:
 # `RESET` restores the global default rather than the harness value, which the
 # harness rejects as leftover configuration.
+
+# A leaf expression must also reach the scan when the source pushes an
+# `OFFSET` down. Every value query below errors out without that.
+
+# Every `OFFSET` below sets a skip that differs from the fetch, so swapped
+# numbers would show.
+
+# The marker is BARE here, and alone in its projection.
+query I
+SELECT r FROM (SELECT file_row_index() AS r FROM parquet_table OFFSET 1 LIMIT 3)
+ORDER BY r
+----
+1
+2
+3
+
+# The marker wrapped in arithmetic.
+query I
+SELECT r FROM (SELECT file_row_index() + 1 AS r FROM parquet_table OFFSET 1 LIMIT 3)
+ORDER BY r
+----
+2
+3
+4
+
+# A computed sibling in the same projection, which stays above the limit.
+query II
+SELECT r, w FROM (
+    SELECT file_row_index() AS r, column1 + 1 AS w FROM parquet_table OFFSET 1 LIMIT 3
+) ORDER BY r
+----
+1 21
+2 31
+3 41
+
+# The sibling marker behaves the same way. Compared against a predicate rather
+# than printed, so the expectation does not depend on the absolute file path.
+query B
+SELECT n FROM (
+    SELECT length(input_file_name()) > 0 AS n FROM parquet_table OFFSET 1 LIMIT 3
+) ORDER BY n
+----
+true
+true
+true
+
+# Not specific to arithmetic: any enclosing expression has the same effect.
+query T
+SELECT t FROM (
+    SELECT arrow_typeof(file_row_index()) AS t FROM parquet_table OFFSET 1 LIMIT 3
+) ORDER BY t
+----
+Int64
+Int64
+Int64
+
+# The plan behind the values above: the marker is rewritten inside the scan and
+# the limit keeps both of its numbers, in that order.
+query TT
+EXPLAIN SELECT file_row_index() AS r FROM parquet_table OFFSET 1 LIMIT 3
+----
+logical_plan
+01)Projection: __datafusion_extracted_1 AS r
+02)--Limit: skip=0, fetch=3
+03)----Projection: file_row_index() AS __datafusion_extracted_1
+04)------TableScan: parquet_table projection=[], fetch=3, skip=1
+physical_plan
+01)ProjectionExec: expr=[__datafusion_extracted_1@0 as r]
+02)--GlobalLimitExec: skip=1, fetch=3
+03)----DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as __datafusion_extracted_1], limit=4, file_type=parquet
+
+# `OFFSET 0` is the control: with no skip there is nothing to push down, so
+# this shape never needed the leaf to cross a limit at all.
+query TT
+EXPLAIN SELECT file_row_index() AS r FROM parquet_table OFFSET 0 LIMIT 3
+----
+logical_plan
+01)Projection: __datafusion_extracted_1 AS r
+02)--Limit: skip=0, fetch=3
+03)----Projection: file_row_index() AS __datafusion_extracted_1
+04)------TableScan: parquet_table projection=[], fetch=3
+physical_plan DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as r], limit=3, file_type=parquet
+
+# `OFFSET` with no `LIMIT` is the other control: the scan absorbs the
+# projection before any limit exists, so no limit-crossing is needed.
+query TT
+EXPLAIN SELECT file_row_index() AS r FROM parquet_table OFFSET 2
+----
+logical_plan
+01)Limit: skip=2, fetch=None
+02)--Projection: file_row_index() AS r
+03)----TableScan: parquet_table projection=[]
+physical_plan
+01)GlobalLimitExec: skip=2, fetch=None
+02)--DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as r], file_type=parquet
+
+# A repartition above the limit must not strand the leaf: the outer projection
+# keeps a `KeepInPlace` expression (`column1 + 1`), so a `RepartitionExec` stays
+# beneath it, and the leaf still descends past both that repartition and the
+# limit into the scan. `batch_size` is below the row count again, for the reason
+# given above.
+
+statement ok
+SET datafusion.execution.batch_size = 2;
+
+query II
+SELECT r, w FROM (
+    SELECT file_row_index() AS r, column1 + 1 AS w FROM parquet_table OFFSET 1 LIMIT 3
+) ORDER BY r
+----
+1 21
+2 31
+3 41
+
+query TT
+EXPLAIN SELECT file_row_index() AS r, column1 + 1 AS w FROM parquet_table OFFSET 1 LIMIT 3
+----
+logical_plan
+01)Projection: __datafusion_extracted_1 AS r, CAST(parquet_table.column1 AS Int64) + Int64(1) AS w
+02)--Limit: skip=0, fetch=3
+03)----Projection: file_row_index() AS __datafusion_extracted_1, parquet_table.column1
+04)------TableScan: parquet_table projection=[column1], fetch=3, skip=1
+physical_plan
+01)ProjectionExec: expr=[__datafusion_extracted_1@0 as r, CAST(column1@1 AS Int64) + 1 as w]
+02)--RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
+03)----GlobalLimitExec: skip=1, fetch=3
+04)------DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as __datafusion_extracted_1, column1], limit=4, file_type=parquet
+
+statement ok
+SET datafusion.execution.batch_size = 8192;
+
+# More than one file group puts a second node between the limit and the scan,
+# so the leaf has to descend past two rather than one.
+
+statement ok
+COPY  (VALUES (10), (20), (30))
+TO 'test_files/scratch/file_row_index/offset_two_files/a.parquet'
+STORED AS PARQUET;
+
+statement ok
+COPY  (VALUES (40), (50), (60))
+TO 'test_files/scratch/file_row_index/offset_two_files/b.parquet'
+STORED AS PARQUET;
+
+statement ok
+CREATE EXTERNAL TABLE offset_two_files(column1 int)
+STORED AS PARQUET
+LOCATION 'test_files/scratch/file_row_index/offset_two_files/';
+
+query TT
+EXPLAIN SELECT file_row_index() AS r FROM offset_two_files OFFSET 1 LIMIT 3
+----
+logical_plan
+01)Projection: __datafusion_extracted_1 AS r
+02)--Limit: skip=0, fetch=3
+03)----Projection: file_row_index() AS __datafusion_extracted_1
+04)------TableScan: offset_two_files projection=[], fetch=3, skip=1
+physical_plan
+01)ProjectionExec: expr=[__datafusion_extracted_1@0 as r]
+02)--GlobalLimitExec: skip=1, fetch=3
+03)----CoalescePartitionsExec: fetch=4
+04)------DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_two_files/a.parquet], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_two_files/b.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as __datafusion_extracted_1], limit=4, file_type=parquet
+
+# Which rows survive the skip depends on the partition merge order, which is
+# not guaranteed, so this counts them instead of listing them. `count(r)` and
+# not `count(*)`, which would let `r` be dropped and never evaluated.
+query I
+SELECT count(r) FROM (
+    SELECT file_row_index() AS r FROM offset_two_files OFFSET 1 LIMIT 3
+)
+----
+3
+
+statement ok
+DROP TABLE offset_two_files;
+
+# Not a parquet-only defect: any listing format strands the leaf the same way,
+# and every other query in this file is parquet. `file_row_index()` is itself
+# parquet-only, so this uses `input_file_name()`, which errors before the fix.
+
+statement ok
+COPY  (VALUES (10), (20), (30), (40), (50))
+TO 'test_files/scratch/file_row_index/offset_json/data.json'
+STORED AS JSON;
+
+statement ok
+CREATE EXTERNAL TABLE offset_json(column1 int)
+STORED AS JSON
+LOCATION 'test_files/scratch/file_row_index/offset_json/';
+
+query B
+SELECT n FROM (
+    SELECT length(input_file_name()) > 0 AS n FROM offset_json OFFSET 1 LIMIT 3
+) ORDER BY n
+----
+true
+true
+true
+
+statement ok
+DROP TABLE offset_json;
+
+# When an ancestor needs the files' order, `EnsureRequirements` puts a
+# `SortPreservingMergeExec` under the limit in place of that
+# `CoalescePartitionsExec`. Unlike the other transparent nodes it reads columns
+# for its ordering, so `c` is passed through and the merge's ordering is
+# rewritten to the rebuilt schema.
+
+statement ok
+COPY (SELECT named_struct('v', column1 * 2) AS s, column1 AS c FROM (VALUES (10), (30), (50)) ORDER BY c)
+TO 'test_files/scratch/file_row_index/offset_sorted_files/a.parquet'
+STORED AS PARQUET;
+
+statement ok
+COPY (SELECT named_struct('v', column1 * 2) AS s, column1 AS c FROM (VALUES (20), (40), (60)) ORDER BY c)
+TO 'test_files/scratch/file_row_index/offset_sorted_files/b.parquet'
+STORED AS PARQUET;
+
+statement ok
+CREATE EXTERNAL TABLE offset_sorted_files
+STORED AS PARQUET
+LOCATION 'test_files/scratch/file_row_index/offset_sorted_files/'
+WITH ORDER (c ASC);
+
+# `s['v']` and the marker both become leaf columns, and `c` is passed through so
+# the merge's ordering still has a column to point at. Distinct `c` values keep
+# the merge order fixed, so the skipped rows do not depend on it.
+query III
+SELECT r, v, c FROM (
+    SELECT file_row_index() AS r, s['v'] AS v, c FROM offset_sorted_files OFFSET 2 LIMIT 3
+) ORDER BY c
+----
+1 60 30
+1 80 40
+2 100 50
+
+# The plan behind the values: both leaves are read in the scan, `c` is kept at
+# index 0, and the merge's ordering is rewritten to it.
+query TT
+EXPLAIN SELECT r, v, c FROM (
+    SELECT file_row_index() AS r, s['v'] AS v, c FROM offset_sorted_files OFFSET 2 LIMIT 3
+) ORDER BY c
+----
+logical_plan
+01)Sort: offset_sorted_files.c ASC NULLS LAST
+02)--Projection: __datafusion_extracted_1 AS r, __datafusion_extracted_2 AS v, offset_sorted_files.c
+03)----Limit: skip=0, fetch=3
+04)------Projection: file_row_index() AS __datafusion_extracted_1, get_field(offset_sorted_files.s, Utf8("v")) AS __datafusion_extracted_2, offset_sorted_files.c
+05)--------TableScan: offset_sorted_files projection=[s, c], fetch=3, skip=2
+physical_plan
+01)ProjectionExec: expr=[__datafusion_extracted_1@0 as r, __datafusion_extracted_2@1 as v, c@2 as c]
+02)--GlobalLimitExec: skip=2, fetch=3
+03)----SortPreservingMergeExec: [c@2 ASC NULLS LAST], fetch=5
+04)------DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/a.parquet], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/b.parquet]]}, projection=[CAST(__datafusion_file_row_index@2 AS Int64;N) as __datafusion_extracted_1, get_field(s@0, v) as __datafusion_extracted_2, c], limit=5, output_ordering=[c@2 ASC NULLS LAST], file_type=parquet
+
+# The merge can hold the only limit, sorting by a column nothing above it reads.
+# The logical rewrite would move the leaf earlier, so disable it to keep the
+# merge in the chain.
+statement ok
+SET datafusion.optimizer.enable_leaf_expression_pushdown = false;
+
+query I rowsort
+SELECT s['v'] AS v FROM (SELECT * FROM offset_sorted_files ORDER BY c LIMIT 3)
+----
+20
+40
+60
+
+# With the logical pushdown off, the physical swaps carry the leaf on their own:
+# it descends through the `GlobalLimitExec` and the `SortPreservingMergeExec`
+# into the scan, and the merge's ordering is rewritten to the scan's schema. The
+# outer `ORDER BY c` keeps a merge in the chain; without it the plan uses a plain
+# `SortExec`, which this prototype does not push a leaf through.
+query II
+SELECT file_row_index() AS r, c FROM (SELECT * FROM offset_sorted_files ORDER BY c OFFSET 1 LIMIT 3) ORDER BY c
+----
+0 20
+1 30
+1 40
+
+query TT
+EXPLAIN SELECT file_row_index() AS r, c FROM (SELECT * FROM offset_sorted_files ORDER BY c OFFSET 1 LIMIT 3) ORDER BY c
+----
+logical_plan
+01)Sort: offset_sorted_files.c ASC NULLS LAST
+02)--Projection: file_row_index() AS r, offset_sorted_files.c
+03)----Limit: skip=1, fetch=3
+04)------Sort: offset_sorted_files.c ASC NULLS LAST, fetch=4
+05)--------TableScan: offset_sorted_files projection=[c]
+physical_plan
+01)GlobalLimitExec: skip=1, fetch=3
+02)--SortPreservingMergeExec: [c@1 ASC NULLS LAST], fetch=4
+03)----DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/a.parquet], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/offset_sorted_files/b.parquet]]}, projection=[CAST(__datafusion_file_row_index@2 AS Int64;N) as r, c], limit=4, output_ordering=[c@1 ASC NULLS LAST], file_type=parquet
+
+statement ok
+RESET datafusion.optimizer.enable_leaf_expression_pushdown;
+
+statement ok
+DROP TABLE offset_sorted_files;
 
 statement ok
 DROP TABLE parquet_table;

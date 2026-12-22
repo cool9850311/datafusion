@@ -21,6 +21,7 @@ use crate::{
     ReplaceChildrenOptions, validate_child_count,
 };
 
+use crate::projection::{ProjectionExec, make_with_child, projection_requires_leaf};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use datafusion_common::tree_node::TreeNodeRecursion;
@@ -175,6 +176,22 @@ impl ExecutionPlan for GlobalLimitExec {
 
     fn benefits_from_input_partitioning(&self) -> Vec<bool> {
         vec![false]
+    }
+
+    /// POC: let a leaf-bound projection (`EvaluateInLeaf`) descend past the limit
+    /// so the generic pushdown can carry it to the scan. Fires only for such a
+    /// projection; ordinary projections are left in place.
+    fn try_swapping_with_projection(
+        &self,
+        projection: &ProjectionExec,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        if !projection_requires_leaf(projection) {
+            return Ok(None);
+        }
+        let new_child = make_with_child(projection, self.input())?;
+        Ok(Some(Arc::new(GlobalLimitExec::new(
+            new_child, self.skip, self.fetch,
+        ))))
     }
 
     fn apply_expressions(

@@ -1133,6 +1133,33 @@ pub fn all_columns(exprs: &[ProjectionExpr]) -> bool {
     exprs.iter().all(|proj_expr| proj_expr.expr.is::<Column>())
 }
 
+/// POC: returns `true` if the whole projection may descend through a swap
+/// because it carries a leaf that *must* be evaluated at the scan.
+///
+/// Relaxing the narrowing guard for this projection moves it down as a whole,
+/// so it is only safe when every output expression either is a plain column or
+/// can be evaluated at the leaf ([`ExpressionPlacement::should_push_to_leaves`]),
+/// and at least one *must* be ([`ExpressionPlacement::EvaluateInLeaf`]). A
+/// projection that also computes something above regular columns (e.g.
+/// `col + 1`, placement [`ExpressionPlacement::KeepInPlace`]) is left to
+/// `split_projections`, which extracts just the leaf and keeps the computation
+/// above the repartition; moving it into the scan would cost that query its
+/// parallelism. A leaf captured inside a lambda body also falls here: the
+/// enclosing function's placement is `KeepInPlace`, so the split handles it
+/// (with its lambda-parameter rebase).
+pub(crate) fn projection_requires_leaf(projection: &ProjectionExec) -> bool {
+    let mut has_mandatory_leaf = false;
+    for proj_expr in projection.expr() {
+        let placement = proj_expr.expr.placement();
+        if placement == ExpressionPlacement::EvaluateInLeaf {
+            has_mandatory_leaf = true;
+        } else if !placement.should_push_to_leaves() {
+            return false;
+        }
+    }
+    has_mandatory_leaf
+}
+
 /// Updates the given lexicographic ordering according to given projected
 /// expressions using the [`update_expr`] function.
 pub fn update_ordering(

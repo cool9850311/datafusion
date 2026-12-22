@@ -17,7 +17,7 @@ use datafusion_common::config::ConfigOptions;
 use datafusion_common::tree_node::{
     Transformed, TransformedResult, TreeNode, TreeNodeIterator, TreeNodeRecursion,
 };
-use datafusion_common::{JoinSide, JoinType, Result, internal_datafusion_err};
+use datafusion_common::{JoinSide, JoinType, Result, internal_datafusion_err, plan_err};
 use datafusion_expr::ExpressionPlacement;
 use datafusion_physical_expr::expressions::{Column, LambdaExpr, LambdaVariable};
 use datafusion_physical_expr::projection::ProjectionExpr;
@@ -76,10 +76,14 @@ impl PhysicalOptimizerRule for ProjectionPushdown {
         // narrows and holds a computed one. `RepartitionExec` declines both, it
         // is not removable because it renames, and nothing else moved.
         let plan = plan.transform_down(remove_unnecessary_projections).data()?;
-        // Before `OutputRequirementExec` is removed, it declares the ordering of the
-        // query. After, an operator that needs a global ordering, such as a sort or a
-        // merge, declares it, because the round robin repartition loses it.
-        split_projections(plan, false)
+        // POC: swap carries the EvaluateInLeaf descent (incl. through a limit, the
+        // #27494 fix); the split still runs to handle what swap deliberately leaves
+        // — a leaf captured inside a lambda body, which needs its parameter rebase.
+        let plan = split_projections(plan, false)?;
+        // POC (unhappy path): a mandatory-leaf expression that did not reach the
+        // scan is a planning failure, not a silent runtime error.
+        verify_leaf_placement(&plan)?;
+        Ok(plan)
     }
 
     fn name(&self) -> &str {
@@ -812,7 +816,42 @@ fn keeps_equivalences(
 }
 
 fn holds_leaf(expr: &Arc<dyn PhysicalExpr>) -> Result<bool> {
-    expr.exists(|node| Ok(node.placement() == ExpressionPlacement::MoveTowardsLeafNodes))
+    expr.exists(|node| {
+        Ok(matches!(
+            node.placement(),
+            ExpressionPlacement::MoveTowardsLeafNodes
+                | ExpressionPlacement::EvaluateInLeaf
+        ))
+    })
+}
+
+/// POC (unhappy path): after pushdown, every `ExpressionPlacement::EvaluateInLeaf`
+/// expression must have reached a scan — once absorbed it is lowered to a
+/// source-provided column and no longer appears in a `ProjectionExec`. If one
+/// is still carried by a `ProjectionExec`, some operator between it and the scan
+/// refused to let the leaf projection descend, so the plan would fail at
+/// execution with a "source dependent" error. Turn that into a clear plan-time
+/// error instead, naming the expression that could not be placed.
+fn verify_leaf_placement(plan: &Arc<dyn ExecutionPlan>) -> Result<()> {
+    plan.apply(|node| {
+        if let Some(projection) = node.downcast_ref::<ProjectionExec>() {
+            for proj_expr in projection.expr() {
+                let stranded = proj_expr.expr.exists(|e| {
+                    Ok(matches!(e.placement(), ExpressionPlacement::EvaluateInLeaf))
+                })?;
+                if stranded {
+                    return plan_err!(
+                        "expression `{}` must be evaluated at the data source but could \
+                         not be pushed down to it; an operator above the scan does not \
+                         let a leaf projection descend through it",
+                        proj_expr.expr
+                    );
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .map(|_| ())
 }
 
 /// Returns true if `new_plan` satisfies every output ordering of `old_plan`.
@@ -843,7 +882,11 @@ fn collect_leaf_exprs(exprs: &[ProjectionExpr]) -> Result<Vec<Arc<dyn PhysicalEx
     let mut leaves: Vec<Arc<dyn PhysicalExpr>> = vec![];
     for proj_expr in exprs {
         proj_expr.expr.apply(|node| {
-            if node.placement() == ExpressionPlacement::MoveTowardsLeafNodes {
+            if matches!(
+                node.placement(),
+                ExpressionPlacement::MoveTowardsLeafNodes
+                    | ExpressionPlacement::EvaluateInLeaf
+            ) {
                 if !leaves.iter().any(|leaf| leaf == node) {
                     leaves.push(Arc::clone(node));
                 }

@@ -82,7 +82,7 @@ impl ScalarUDFImpl for InputFileNameFunc {
     }
 
     fn placement(&self, _args: &[ExpressionPlacement]) -> ExpressionPlacement {
-        ExpressionPlacement::MoveTowardsLeafNodes
+        ExpressionPlacement::EvaluateInLeaf
     }
 
     fn documentation(&self) -> Option<&Documentation> {

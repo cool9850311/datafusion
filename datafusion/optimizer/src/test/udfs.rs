@@ -67,6 +67,7 @@ impl ScalarUDFImpl for PlacementTestUDF {
     fn name(&self) -> &str {
         match self.placement {
             ExpressionPlacement::MoveTowardsLeafNodes => "leaf_udf",
+            ExpressionPlacement::EvaluateInLeaf => "evaluate_in_leaf_udf",
             ExpressionPlacement::KeepInPlace => "keep_in_place_udf",
             ExpressionPlacement::Column => "column_udf",
             ExpressionPlacement::Literal => "literal_udf",

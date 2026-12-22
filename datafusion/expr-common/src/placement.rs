@@ -23,6 +23,10 @@ pub enum ExpressionPlacement {
     ///
     /// See [`ExpressionPlacement::should_push_to_leaves`] for details.
     MoveTowardsLeafNodes,
+    /// POC: like `MoveTowardsLeafNodes`, but the expression *must* be evaluated
+    /// at the leaf (scan) — it is source-dependent and cannot be evaluated
+    /// anywhere else. If it cannot be pushed to the scan, planning must fail.
+    EvaluateInLeaf,
     /// No placement preference. This is the default. It says nothing about
     /// cost: the expression can be cheap or expensive. Examples include `CAST`
     /// and most UDFs.
@@ -47,7 +51,9 @@ impl ExpressionPlacement {
     pub fn should_push_to_leaves(&self) -> bool {
         matches!(
             self,
-            ExpressionPlacement::Column | ExpressionPlacement::MoveTowardsLeafNodes
+            ExpressionPlacement::Column
+                | ExpressionPlacement::MoveTowardsLeafNodes
+                | ExpressionPlacement::EvaluateInLeaf
         )
     }
 }

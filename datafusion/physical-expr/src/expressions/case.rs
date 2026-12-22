@@ -240,7 +240,11 @@ impl CaseBody {
             Arc::clone(expr)
                 .transform_down(|e| {
                     if !precomputed.is_empty()
-                        && e.placement() == ExpressionPlacement::MoveTowardsLeafNodes
+                        && matches!(
+                            e.placement(),
+                            ExpressionPlacement::MoveTowardsLeafNodes
+                                | ExpressionPlacement::EvaluateInLeaf
+                        )
                         && let Some(k) = precomputed.get_index_of(&e)
                     {
                         let column: Arc<dyn PhysicalExpr> = Arc::new(Column::new(
@@ -322,8 +326,10 @@ impl CaseBody {
 /// expected to be safe. Map lookups are excluded: they scan the entries of every row
 /// and can fail for rows that no branch selects.
 fn is_precomputable(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
-    if expr.placement() != ExpressionPlacement::MoveTowardsLeafNodes
-        || is_volatile(expr)
+    if !matches!(
+        expr.placement(),
+        ExpressionPlacement::MoveTowardsLeafNodes | ExpressionPlacement::EvaluateInLeaf
+    ) || is_volatile(expr)
         || may_cross_map(expr, schema)
     {
         return false;

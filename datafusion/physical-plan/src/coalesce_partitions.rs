@@ -18,7 +18,7 @@ use super::{
 use crate::execution_plan::LimitBehavior;
 use crate::execution_plan::{CardinalityEffect, EvaluationType, SchedulingType};
 use crate::filter_pushdown::{FilterDescription, FilterPushdownPhase};
-use crate::projection::{ProjectionExec, make_with_child};
+use crate::projection::{ProjectionExec, make_with_child, projection_requires_leaf};
 use crate::sort_pushdown::SortOrderPushdownResult;
 use crate::statistics::{ChildStats, StatisticsArgs};
 use crate::{
@@ -309,7 +309,10 @@ impl ExecutionPlan for CoalescePartitionsExec {
         projection: &ProjectionExec,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         // If the projection does not narrow the schema, we should not try to push it down:
-        if projection.expr().len() >= projection.input().schema().fields().len() {
+        // POC: ...unless it carries an EvaluateInLeaf expression, which must reach the scan.
+        if projection.expr().len() >= projection.input().schema().fields().len()
+            && !projection_requires_leaf(projection)
+        {
             return Ok(None);
         }
         // CoalescePartitionsExec always has a single child, so zero indexing is safe.
