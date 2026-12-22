@@ -104,7 +104,7 @@ RESET datafusion.execution.parquet.pushdown_filters;
 # Without the rewrite in ParquetSource, `file_row_index()` errors because it
 # depends on file-source context
 
-query error file_row_index\(\) is source dependent and cannot be evaluated directly
+query error must be evaluated at the data source but could not be pushed down
 SELECT file_row_index()
 
 # Testing pushdown over a source that doesn't support `file_row_index()`.
@@ -223,9 +223,8 @@ logical_plan
 01)Projection: input_file_name(), CAST(parquet_table.column1 AS Int64) + Int64(1)
 02)--TableScan: parquet_table projection=[column1]
 physical_plan
-01)ProjectionExec: expr=[__datafusion_leaf_0@1 as input_file_name(), CAST(column1@0 AS Int64) + 1 as parquet_table.column1 + Int64(1)]
-02)--RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
-03)----DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[column1, input_file_name() as __datafusion_leaf_0], file_type=parquet
+01)RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
+02)--DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[input_file_name() as input_file_name(), CAST(column1@0 AS Int64) + 1 as parquet_table.column1 + Int64(1)], file_type=parquet
 
 # The same marker twice. Both calls are one expression, so the split gives them
 # a single column and the marker is evaluated once per row, not twice. Both
@@ -249,9 +248,8 @@ logical_plan
 01)Projection: file_row_index(), file_row_index() + Int64(1), parquet_table.column1
 02)--TableScan: parquet_table projection=[column1]
 physical_plan
-01)ProjectionExec: expr=[__datafusion_leaf_0@1 as file_row_index(), __datafusion_leaf_0@1 + 1 as file_row_index() + Int64(1), column1@0 as column1]
-02)--RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
-03)----DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[column1, CAST(__datafusion_file_row_index@1 AS Int64;N) as __datafusion_leaf_0], file_type=parquet
+01)RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
+02)--DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as file_row_index(), CAST(__datafusion_file_row_index@1 AS Int64;N) + 1 as file_row_index() + Int64(1), column1], file_type=parquet
 
 # `ORDER BY ... LIMIT` is a TopK that sorts on a column the split produced,
 # with `preserve_partitioning=[true]`, so it runs above the repartition on the
