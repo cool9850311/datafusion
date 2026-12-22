@@ -1133,30 +1133,31 @@ pub fn all_columns(exprs: &[ProjectionExpr]) -> bool {
     exprs.iter().all(|proj_expr| proj_expr.expr.is::<Column>())
 }
 
-/// POC: returns `true` if any projection expression contains a subexpression
-/// that must be evaluated at the leaf (`ExpressionPlacement::EvaluateInLeaf`).
-/// Used to relax the narrowing guard only for projections that carry such an
-/// expression, instead of relaxing it for every projection.
+/// POC: returns `true` if the whole projection may descend through a swap
+/// because it carries a leaf that *must* be evaluated at the scan.
+///
+/// Relaxing the narrowing guard for this projection moves it down as a whole,
+/// so it is only safe when every output expression either is a plain column or
+/// can be evaluated at the leaf ([`ExpressionPlacement::should_push_to_leaves`]),
+/// and at least one *must* be ([`ExpressionPlacement::EvaluateInLeaf`]). A
+/// projection that also computes something above regular columns (e.g.
+/// `col + 1`, placement [`ExpressionPlacement::KeepInPlace`]) is left to
+/// `split_projections`, which extracts just the leaf and keeps the computation
+/// above the repartition; moving it into the scan would cost that query its
+/// parallelism. A leaf captured inside a lambda body also falls here: the
+/// enclosing function's placement is `KeepInPlace`, so the split handles it
+/// (with its lambda-parameter rebase).
 pub(crate) fn projection_requires_leaf(projection: &ProjectionExec) -> bool {
-    use datafusion_physical_expr::expressions::LambdaExpr;
-    projection.expr().iter().any(|proj_expr| {
-        let mut found = false;
-        // Only a leaf that is NOT inside a lambda body can be carried down by a
-        // swap. A leaf captured by a lambda needs the split's parameter rebase
-        // (`rebase_lambda_variable`), so stop at `LambdaExpr` and leave those to
-        // `split_projections`.
-        let _ = proj_expr.expr.apply(|n| {
-            if n.downcast_ref::<LambdaExpr>().is_some() {
-                return Ok(TreeNodeRecursion::Jump);
-            }
-            if matches!(n.placement(), ExpressionPlacement::EvaluateInLeaf) {
-                found = true;
-                return Ok(TreeNodeRecursion::Stop);
-            }
-            Ok(TreeNodeRecursion::Continue)
-        });
-        found
-    })
+    let mut has_mandatory_leaf = false;
+    for proj_expr in projection.expr() {
+        let placement = proj_expr.expr.placement();
+        if placement == ExpressionPlacement::EvaluateInLeaf {
+            has_mandatory_leaf = true;
+        } else if !placement.should_push_to_leaves() {
+            return false;
+        }
+    }
+    has_mandatory_leaf
 }
 
 /// Updates the given lexicographic ordering according to given projected

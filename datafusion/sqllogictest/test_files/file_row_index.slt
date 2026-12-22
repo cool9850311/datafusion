@@ -214,8 +214,12 @@ true 40
 true 50
 
 # A bare `input_file_name()` beside a computed column: the same trigger as the
-# `file_row_index()` case above. Asserted through the plan rather than the
-# values, because the value is an absolute path.
+# `file_row_index()` case above. The guard: only the leaf descends into the
+# scan; `column1 + 1` stays in a projection above the `RepartitionExec` and so
+# keeps running in all four partitions. Moving the whole projection down would
+# compute it once in the single-partition scan and the repartition would
+# parallelise nothing. Asserted through the plan rather than the values, because
+# the value is an absolute path.
 query TT
 EXPLAIN SELECT input_file_name(), column1 + 1 FROM parquet_table
 ----
@@ -223,8 +227,9 @@ logical_plan
 01)Projection: input_file_name(), CAST(parquet_table.column1 AS Int64) + Int64(1)
 02)--TableScan: parquet_table projection=[column1]
 physical_plan
-01)RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
-02)--DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[input_file_name() as input_file_name(), CAST(column1@0 AS Int64) + 1 as parquet_table.column1 + Int64(1)], file_type=parquet
+01)ProjectionExec: expr=[__datafusion_leaf_0@1 as input_file_name(), CAST(column1@0 AS Int64) + 1 as parquet_table.column1 + Int64(1)]
+02)--RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
+03)----DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[column1, input_file_name() as __datafusion_leaf_0], file_type=parquet
 
 # The same marker twice. Both calls are one expression, so the split gives them
 # a single column and the marker is evaluated once per row, not twice. Both
@@ -240,7 +245,9 @@ FROM parquet_table ORDER BY column1
 4 5 50
 
 # The single column is what the values above cannot show: both outputs would
-# also agree if the marker were read twice.
+# also agree if the marker were read twice. Same guard as above: the computed
+# sibling stays in the projection over the `RepartitionExec`, only the shared
+# leaf column descends into the scan.
 query TT
 EXPLAIN SELECT file_row_index(), file_row_index() + 1, column1 FROM parquet_table
 ----
@@ -248,8 +255,9 @@ logical_plan
 01)Projection: file_row_index(), file_row_index() + Int64(1), parquet_table.column1
 02)--TableScan: parquet_table projection=[column1]
 physical_plan
-01)RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
-02)--DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[CAST(__datafusion_file_row_index@1 AS Int64;N) as file_row_index(), CAST(__datafusion_file_row_index@1 AS Int64;N) + 1 as file_row_index() + Int64(1), column1], file_type=parquet
+01)ProjectionExec: expr=[__datafusion_leaf_0@1 as file_row_index(), __datafusion_leaf_0@1 + 1 as file_row_index() + Int64(1), column1@0 as column1]
+02)--RepartitionExec: partitioning=RoundRobinBatch(4), input_partitions=1
+03)----DataSourceExec: file_groups={1 group: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/file_row_index/parquet_table/data.parquet]]}, projection=[column1, CAST(__datafusion_file_row_index@1 AS Int64;N) as __datafusion_leaf_0], file_type=parquet
 
 # `ORDER BY ... LIMIT` is a TopK that sorts on a column the split produced,
 # with `preserve_partitioning=[true]`, so it runs above the repartition on the
